@@ -15,44 +15,9 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-
-type Person = { id: string; name: string };
-type Entry = {
-  id: string;
-  personId: string;
-  forPersonId?: string;
-  amount: number;
-  date: string;
-  note: string;
-};
-type Backup = { people: Person[]; entries: Entry[]; exportedAt: string };
-
-const PEOPLE_KEY = "ledger-people-v1";
-const ENTRIES_KEY = "ledger-entries-v1";
-const defaultPeople: Person[] = [
-  { id: "person-wall", name: "牆" },
-  { id: "person-shit", name: "屎" },
-];
-
-function read<T>(key: string, fallback: T): T {
-  try {
-    const saved = localStorage.getItem(key);
-    return saved ? (JSON.parse(saved) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function readPeople(): Person[] {
-  const saved = read<Person[]>(PEOPLE_KEY, defaultPeople);
-  const migrated = saved.map((person) => person.name === "第一位朋友" ? { ...person, name: "牆" } : person);
-  const names = new Set(migrated.map((person) => person.name));
-  return [
-    ...migrated,
-    ...(names.has("牆") ? [] : [defaultPeople[0]]),
-    ...(names.has("屎") ? [] : [defaultPeople[1]]),
-  ];
-}
+import { useLedger } from "@/hooks/useLedger";
+import { defaultPeople, type Backup, type Entry, type Person } from "@/lib/ledger";
+import Passcode from "./Passcode";
 
 function today() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Hong_Kong" }).format(new Date());
@@ -67,8 +32,7 @@ function money(value: number) {
 }
 
 export default function Home() {
-  const [people, setPeople] = useState<Person[]>(readPeople);
-  const [entries, setEntries] = useState<Entry[]>(() => read(ENTRIES_KEY, []));
+  const { people, entries, loading, needsPasscode, unlock, persistPeople, persistEntries, removeEntry, replaceAll } = useLedger();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editing, setEditing] = useState<Entry | null>(null);
   const [personName, setPersonName] = useState("");
@@ -95,8 +59,6 @@ export default function Home() {
     return results;
   }, [people, entries]);
 
-  function persistPeople(next: Person[]) { setPeople(next); localStorage.setItem(PEOPLE_KEY, JSON.stringify(next)); }
-  function persistEntries(next: Entry[]) { setEntries(next); localStorage.setItem(ENTRIES_KEY, JSON.stringify(next)); }
   function resetForm() { setSelectedPerson(people[0]?.id ?? ""); setSelectedForPerson(people[1]?.id ?? ""); setAmount(""); setDate(today()); setNote(""); setEditing(null); }
   function openForm(entry?: Entry) {
     if (entry) { setEditing(entry); setSelectedPerson(entry.personId); setSelectedForPerson(entry.forPersonId ?? ""); setAmount(String(entry.amount)); setDate(entry.date); setNote(entry.note); }
@@ -108,22 +70,22 @@ export default function Home() {
     const numericAmount = Number(amount);
     if (!selectedPerson || !selectedForPerson || selectedPerson === selectedForPerson || !Number.isFinite(numericAmount) || numericAmount <= 0 || !date || !note.trim()) { toast.error("請填妥付款人、對象、金額、日期和內容"); return; }
     const next: Entry = { id: editing?.id ?? crypto.randomUUID(), personId: selectedPerson, forPersonId: selectedForPerson, amount: numericAmount, date, note: note.trim() };
-    persistEntries(editing ? entries.map((item) => item.id === editing.id ? next : item) : [next, ...entries]);
+    void persistEntries(editing ? entries.map((item) => item.id === editing.id ? next : item) : [next, ...entries]);
     setIsFormOpen(false); resetForm(); toast.success(editing ? "交易已更新" : "已記低一筆交易");
   }
   function addPerson() {
     const name = personName.trim();
     if (!name) return;
     const person = { id: crypto.randomUUID(), name };
-    persistPeople([...people, person]); setPersonName(""); toast.success(`已加入「${name}」`);
+    void persistPeople([...people, person]); setPersonName(""); toast.success(`已加入「${name}」`);
   }
   function renamePerson(person: Person) {
     const name = window.prompt("修改人物名稱", person.name)?.trim();
-    if (name && name !== person.name) persistPeople(people.map((item) => item.id === person.id ? { ...item, name } : item));
+    if (name && name !== person.name) void persistPeople(people.map((item) => item.id === person.id ? { ...item, name } : item));
   }
   function deleteEntry(entry: Entry) {
     if (!window.confirm("確定要刪除這筆交易嗎？刪除後無法復原。")) return;
-    persistEntries(entries.filter((item) => item.id !== entry.id)); toast.success("交易已刪除");
+    void removeEntry(entry.id); toast.success("交易已刪除");
   }
   function exportBackup() {
     const backup: Backup = { people, entries, exportedAt: new Date().toISOString() };
@@ -138,12 +100,15 @@ export default function Home() {
         const backup = JSON.parse(String(reader.result)) as Backup;
         if (!Array.isArray(backup.people) || !Array.isArray(backup.entries)) throw new Error();
         if (!window.confirm("匯入會取代目前的資料，確定繼續嗎？")) return;
-        persistPeople(backup.people.length ? backup.people : defaultPeople); persistEntries(backup.entries); toast.success("備份已匯入");
+        void replaceAll(backup.people.length ? backup.people : defaultPeople, backup.entries); toast.success("備份已匯入");
       } catch { toast.error("備份檔格式不正確"); }
       event.target.value = "";
     };
     reader.readAsText(file);
   }
+
+  if (needsPasscode) return <Passcode onUnlock={unlock} />;
+  if (loading) return <div className="app-shell login-shell"><main className="container content"><p className="eyebrow">載入帳簿中…</p></main></div>;
 
   return (
     <div className="app-shell">
